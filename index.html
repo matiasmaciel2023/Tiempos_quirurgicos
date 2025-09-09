@@ -1,0 +1,329 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="UTF-8">
+<title>CSC Tiempos quirúrgicos</title>
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<link href="https://fonts.googleapis.com/css2?family=Roboto:wght@400;500;700&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.0/css/all.min.css">
+<style>
+body { font-family: 'Roboto', sans-serif; margin:0; padding:20px; background:#f4f6f8; color:#333;}
+header { display:flex; justify-content:space-between; align-items:center; margin-bottom:20px; flex-wrap:wrap;}
+header h2 { margin:0; color:#2c3e50; font-size:1.6em;}
+header img { height:60px; margin-top:10px;}
+.card { background:#fff; padding:20px; margin-bottom:20px; border-radius:12px; box-shadow:0 6px 18px rgba(0,0,0,0.08);}
+.meta { display:flex; flex-wrap:wrap; gap:10px; margin-top:10px; }
+.meta input, .meta select { padding:12px; flex:1; min-width:140px; border-radius:8px; border:1px solid #ccc; font-size:14px; transition:0.3s; }
+.meta input:focus, .meta select:focus{ border-color:#3498db; outline:none; box-shadow:0 0 8px rgba(52,152,219,0.3); }
+button { cursor:pointer; border:none; border-radius:12px; font-size:16px; font-weight:500; color:#fff; display:flex; align-items:center; justify-content:center; gap:6px; position:relative; padding:18px; transition:0.3s; box-shadow:0 4px 12px rgba(0,0,0,0.1);}
+button:hover{opacity:0.9; transform:translateY(-2px);}
+button:disabled { opacity:0.6; cursor:not-allowed; }
+#btn-start-case, #btn-export { background:#34495e; width:100%; margin-top:16px; }
+.buttons-grid { display:grid; grid-template-columns: repeat(auto-fit,minmax(160px,1fr)); gap:16px; margin-top:16px; justify-items:center; position:relative;}
+.timer { position:absolute; bottom:4px; right:6px; font-size:12px; background:rgba(0,0,0,0.3); padding:2px 6px; border-radius:4px; transition:0.3s; color:#fff;}
+.event-list { width:100%; border-collapse: collapse; margin-top:12px; }
+.event-list th, .event-list td { border:1px solid #ccc; padding:8px 12px; font-size:13px; text-align:left; }
+.event-list th { background:#4a90e2; color:#fff; font-weight:500; }
+.event-list tr:nth-child(even) { background:#f2f2f2; }
+.arrow { position:absolute; width:2px; background:#2c3e50; transform-origin: top left; z-index:0;}
+.arrow::after { content:""; position:absolute; width:8px; height:8px; background:#2c3e50; transform: rotate(45deg); top:-4px; right:-4px;}
+@media(max-width:768px){.meta input,.meta select{flex:100%;}}
+</style>
+</head>
+<body>
+
+<header>
+  <h2>CSC Tiempos quirúrgicos</h2>
+  <img src="logo-3.png" alt="Logo Clínica San Camilo">
+</header>
+
+<div class="card">
+<h3>Datos del procedimiento</h3>
+<div class="meta">
+<input id="patientId" placeholder="ID paciente / NHC" />
+<input id="patientName" placeholder="Nombre paciente" />
+<input id="patientDob" type="date" />
+<select id="gender">
+  <option value="">Seleccionar género</option>
+  <option value="Masculino">Masculino</option>
+  <option value="Femenino">Femenino</option>
+  <option value="Otro">Otro</option>
+</select>
+<input id="surgeon" placeholder="Cirujano" />
+<input id="procedure" placeholder="Procedimiento" />
+<button id="btn-start-case"><i class="fa fa-play"></i> Iniciar / Actualizar procedimiento</button>
+</div>
+</div>
+
+<div class="card">
+<h3>Tiempos quirúrgicos</h3>
+<div class="buttons-grid" id="buttons"></div>
+<button id="btn-export"><i class="fa-solid fa-file-pdf"></i> Exportar PDF</button>
+</div>
+
+<div class="card" id="caseSummaryCard">
+<h3>Resumen del procedimiento</h3>
+<div id="caseSummary"></div>
+<table class="event-list" id="eventsTable">
+<thead><tr><th>Evento</th><th>Timestamp</th><th>Duración</th><th>Método</th><th>Actor</th></tr></thead>
+<tbody></tbody>
+</table>
+<div id="totalTimeDiv" style="margin-top:10px; font-weight:bold;"></div>
+</div>
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf-autotable/3.5.28/jspdf.plugin.autotable.min.js"></script>
+
+<script>
+// --- CONFIG ---
+const EVENTS = [
+  {key:'patientInOR', label:'Paciente en sala', icon:'fa-hospital-user', color:'#3498db'},
+  {key:'anesthesiaStart', label:'Inicio anestesia', icon:'fa-heart-pulse', color:'#2ecc71'},
+  {key:'timeOut', label:'Time Out / Checklist', icon:'fa-clipboard-check', color:'#f1c40f'},
+  {key:'incision', label:'Primera incisión', icon:'fa-scalpel', color:'#e67e22'},
+  {key:'procedureEnd', label:'Fin de procedimiento', icon:'fa-check-circle', color:'#e74c3c'},
+  {key:'patientOutOR', label:'Salida de sala', icon:'fa-door-open', color:'#9b59b6'}
+];
+
+const buttonsDiv = document.getElementById('buttons');
+const btnStart = document.getElementById('btn-start-case');
+const patientIdInput = document.getElementById('patientId');
+const patientNameInput = document.getElementById('patientName');
+const patientDobInput = document.getElementById('patientDob');
+const genderSelect = document.getElementById('gender');
+const surgeonInput = document.getElementById('surgeon');
+const procedureInput = document.getElementById('procedure');
+const eventsTable = document.getElementById('eventsTable').querySelector('tbody');
+const caseSummaryDiv = document.getElementById('caseSummary');
+const totalTimeDiv = document.getElementById('totalTimeDiv');
+let currentCase = {};
+let activeTimer = null;
+
+// --- HELPERS ---
+function formatBA(date){ 
+  return new Intl.DateTimeFormat('es-AR',{day:'2-digit',month:'2-digit',year:'numeric',hour:'2-digit',minute:'2-digit',second:'2-digit',hour12:false,timeZone:'America/Argentina/Buenos_Aires'}).format(date);
+}
+function parseLocalDate(inputValue){
+  if(!inputValue) return null;
+  const parts = inputValue.split('-');
+  return new Date(parts[0], parts[1]-1, parts[2]);
+}
+function formatDateDMY(date){
+  if(!date) return '';
+  const d = (date instanceof Date) ? date : parseLocalDate(date);
+  const day=d.getDate().toString().padStart(2,'0');
+  const month=(d.getMonth()+1).toString().padStart(2,'0');
+  const year=d.getFullYear();
+  return `${day}/${month}/${year}`;
+}
+function formatDuration(seconds){
+  if(seconds<60) return `${seconds}s`; 
+  if(seconds<3600) return `${Math.floor(seconds/60)}m ${seconds%60}s`; 
+  return `${Math.floor(seconds/3600)}h ${Math.floor((seconds%3600)/60)}m`;
+}
+function calculateAge(dob){ 
+  if(!dob) return '';
+  const birth = parseLocalDate(dob);
+  const today=new Date(); 
+  let age=today.getFullYear()-birth.getFullYear(); 
+  if(today.getMonth()<birth.getMonth()||(today.getMonth()===birth.getMonth()&&today.getDate()<birth.getDate())) age--; 
+  return age;
+}
+
+// --- GENERAR BOTONES ---
+EVENTS.forEach((ev,i)=>{
+  const btn=document.createElement('button');
+  btn.innerHTML=`<i class="fa ${ev.icon}"></i>${ev.label}<div class="timer"></div>`;
+  btn.style.background=ev.color;
+  btn.style.color='#fff';
+  buttonsDiv.appendChild(btn);
+  btn.onclick=()=>registerEvent(ev,i,btn);
+});
+
+// --- INICIAR PROCEDIMIENTO ---
+btnStart.onclick=()=>{
+  currentCase={
+    patientId:patientIdInput.value,
+    patientName:patientNameInput.value.toUpperCase(),
+    patientDob:patientDobInput.value,
+    gender:genderSelect.value,
+    surgeon:surgeonInput.value.toUpperCase(),
+    procedure:procedureInput.value.toUpperCase(),
+    events:[]
+  };
+  updateSummary();
+  updateTable();
+};
+
+// --- ACTUALIZAR RESUMEN ---
+function updateSummary(){
+  if(!currentCase.patientDob) return;
+  const age=calculateAge(currentCase.patientDob);
+  caseSummaryDiv.innerHTML=`PACIENTE: ${currentCase.patientName} (${currentCase.patientId})<br>
+FECHA NAC: ${formatDateDMY(currentCase.patientDob)} (Edad: ${age})<br>
+GÉNERO: ${currentCase.gender}<br>
+CIRUJANO: ${currentCase.surgeon}<br>
+PROCEDIMIENTO: ${currentCase.procedure}`;
+}
+
+// --- REGISTRAR EVENTO ---
+function registerEvent(ev,index,btn){
+  if(currentCase.events.find(e=>e.key===ev.key)) return;
+  const now=new Date();
+  let prev=currentCase.events.length? currentCase.events[currentCase.events.length-1].timestamp:null;
+  const dur=prev? (now-prev)/1000 : null;
+  currentCase.events.push({key:ev.key,label:ev.label,timestamp:now,duration:dur,actor:'Circulante',method:'Manual'});
+  updateTable();
+  updateTimers(index);
+  drawArrows();
+}
+
+// --- ACTUALIZAR TABLA ---
+function updateTable(){
+  eventsTable.innerHTML='';
+  currentCase.events.forEach(ev=>{
+    const tr=document.createElement('tr');
+    tr.innerHTML=`<td>${ev.label}</td><td>${formatBA(ev.timestamp)}</td><td>${ev.duration!==null?formatDuration(ev.duration):'-'}</td><td>${ev.method}</td><td>${ev.actor}</td>`;
+    eventsTable.appendChild(tr);
+  });
+  if(currentCase.events.length>1){
+    const totalSec=(currentCase.events[currentCase.events.length-1].timestamp-currentCase.events[0].timestamp)/1000;
+    totalTimeDiv.textContent=`Tiempo de cirugía: ${formatDuration(totalSec)}`;
+  }
+}
+
+// --- TEMPORIZADORES ---
+function updateTimers(activeIndex){
+  const buttons=buttonsDiv.querySelectorAll('button');
+  buttons.forEach((b,i)=>{
+    const tDiv=b.querySelector('.timer');
+    if(i===activeIndex && activeIndex<currentCase.events.length){
+      const start=currentCase.events[activeIndex].timestamp;
+      tDiv.textContent='0s';
+      if(activeTimer) clearInterval(activeTimer);
+      activeTimer=setInterval(()=>{
+        tDiv.textContent=formatDuration(Math.floor((new Date()-start)/1000));
+      },500);
+    } else { tDiv.textContent=''; }
+  });
+  if(activeIndex===EVENTS.length-1 && activeTimer){ clearInterval(activeTimer); activeTimer=null; }
+}
+
+// --- FLECHAS ---
+function drawArrows(){
+  document.querySelectorAll('.arrow').forEach(el=>el.remove());
+  const btns=document.querySelectorAll('.buttons-grid button');
+  if(btns.length<2) return;
+  const gridOffset=buttonsDiv.getBoundingClientRect();
+  for(let i=0;i<btns.length-1;i++){
+    const btnA=btns[i].getBoundingClientRect();
+    const btnB=btns[i+1].getBoundingClientRect();
+    const startX=(btnA.left+btnA.width/2)-gridOffset.left;
+    const startY=(btnA.top+btnA.height/2)-gridOffset.top;
+    const endX=(btnB.left+btnB.width/2)-gridOffset.left;
+    const endY=(btnB.top+btnB.height/2)-gridOffset.top;
+    const length=Math.hypot(endX-startX,endY-startY);
+    const angle=Math.atan2(endY-startY,endX-startX)*180/Math.PI;
+    const arrow=document.createElement('div');
+    arrow.className='arrow';
+    arrow.style.width=length+'px';
+    arrow.style.top=startY+'px';
+    arrow.style.left=startX+'px';
+    arrow.style.transform=`rotate(${angle}deg)`;
+    buttonsDiv.appendChild(arrow);
+  }
+}
+
+// --- EXPORTAR PDF PREMIUM ---
+document.getElementById('btn-export').onclick=()=>{
+  const { jsPDF } = window.jspdf;
+  const doc = new jsPDF({unit:'pt', format:'a4'});
+  const margin=40;
+  let y=margin;
+
+  const logo = new Image();
+  logo.src='logo-3.png';
+  logo.onload = () => {
+    // Logo superior derecho
+    doc.addImage(logo,'PNG',doc.internal.pageSize.getWidth()-110,20,70,40);
+
+    // Título
+    doc.setFontSize(20);
+    doc.setFont('helvetica','bold');
+    doc.text('Tiempos Quirúrgicos', margin, y);
+    y+=30;
+
+    // Resumen
+    const age=calculateAge(currentCase.patientDob);
+    doc.setFontSize(12);
+    doc.setFont('helvetica','normal');
+    const resumen=[
+      `PACIENTE: ${currentCase.patientName} (${currentCase.patientId})`,
+      `FECHA NAC: ${formatDateDMY(currentCase.patientDob)} (Edad: ${age})`,
+      `GÉNERO: ${currentCase.gender}`,
+      `CIRUJANO: ${currentCase.surgeon}`,
+      `PROCEDIMIENTO: ${currentCase.procedure}`
+    ];
+    resumen.forEach(r=>{
+      doc.text(r, margin, y);
+      y+=18;
+    });
+    y+=10;
+
+    // Tabla de eventos con colores suaves
+    const tableData = currentCase.events.map(ev=>{
+      const conf = EVENTS.find(e=>e.key===ev.key);
+      const fillColor = conf ? softColor(conf.color) : [230,230,230];
+      return [
+        {content:ev.label, styles:{fillColor:fillColor}},
+        {content:formatBA(ev.timestamp)},
+        {content:ev.duration!==null?formatDuration(ev.duration):'-'},
+        {content:ev.method},
+        {content:ev.actor}
+      ];
+    });
+
+    doc.autoTable({
+      startY:y,
+      head:[['Evento','Timestamp','Duración','Método','Actor']],
+      body:tableData,
+      theme:'grid',
+      headStyles:{fillColor:[52, 152, 219], textColor:255, fontStyle:'bold'},
+      bodyStyles:{fontSize:10},
+      alternateRowStyles:{fillColor:[245,245,245]},
+      styles:{cellPadding:6},
+      margin:{left:margin,right:margin},
+    });
+
+    y=doc.lastAutoTable.finalY + 20;
+
+    // Total cirugía destacado
+    if(currentCase.events.length>1){
+      const totalSec=(currentCase.events[currentCase.events.length-1].timestamp-currentCase.events[0].timestamp)/1000;
+      doc.setFontSize(12);
+      doc.setFont('helvetica','bold');
+      doc.text(`Tiempo total cirugía: ${formatDuration(totalSec)}`, margin, y);
+    }
+
+    const filename=`${currentCase.patientId}_${new Date().toISOString().slice(0,10)}_${currentCase.surgeon}.pdf`;
+    doc.save(filename);
+  };
+};
+
+// Función para suavizar colores HEX
+function softColor(hex){
+  const [r,g,b]=hexToRgb(hex);
+  const factor=0.8;
+  return [Math.floor(r*factor), Math.floor(g*factor), Math.floor(b*factor)];
+}
+function hexToRgb(hex){
+  hex=hex.replace('#','');
+  const bigint=parseInt(hex,16);
+  const r=(bigint>>16)&255;
+  const g=(bigint>>8)&255;
+  const b=bigint&255;
+  return [r,g,b];
+}
+</script>
+</body>
+</html>
